@@ -41,7 +41,9 @@ NO_DOUBLE_TURN = True      # нельзя ходить два раза подр�
 STRICT_DICTIONARY = True   # принимать только слова из словаря
 MORNING_HOUR = 12          # час ежедневного поста (пик активности чата)
 BIRTHDAY_WARNING_DAYS = 3  # за сколько дней напоминать о дне рождения
-SILENCE_DAYS = 3           # сколько дней тишины, прежде чем бот подпнёт чат
+QUIET_HOURS = 5           # время без сообщений от участников
+QUIET_START = 10          # МСК, включительно
+QUIET_END = 22            # МСК, не включая 22:00
 BANTER_DAILY_MAX = 3       # максимум реакций в день на чат
 BANTER_COOLDOWN_MIN = 40   # не чаще, чем раз в N минут
 
@@ -142,7 +144,8 @@ DEFAULT_DATA = {
     "reminders": [],      # напоминания «напомни мне»
     "banter": {},         # чат -> включён ли стёб
     "last_msg": {},       # чат -> когда последний раз писали
-    "last_poke": "",      # когда бот последний раз подпинывал
+    "quiet_posted_for": {},  # чат -> отметка активности, уже получившая реплику
+    "quiet_recent": {},      # чат -> последние реплики после затишья
     "morning_chats": [],  # чаты с ежедневным постом
     "users": {},          # user_id -> имя (для личных сообщений о ДР)
     "last_morning": "",
@@ -879,7 +882,6 @@ async def on_any_message(message: Message):
     now = now_msk()
     stamp = now.strftime("%Y-%m-%d %H:%M")
     chat = str(message.chat.id)
-    data["last_msg"][chat] = stamp
 
     user = message.from_user
     if (message.chat.type not in ("group", "supergroup") or not user or user.is_bot
@@ -985,6 +987,77 @@ async def check_birthdays(bot: Bot) -> None:
                 pass
 
 
+QUIET_LINES = (
+    "👀 Все живы? Если да, моргните. Хатя, тебе можно одним глазом.",
+    "🐈 Пять часов тишины. Пап, у тебя там Хатя на коленях или у всей семьи?",
+    "🐾 Пять часов без семейных новостей. Ама, анкету «где была» можно заполнить лапой.",
+    "🐹 Серёжа, пока хомяка можно не будить. Самая громкая новость дня — никто ничего не написал.",
+    "🍿 Я отошёл за чаем, вернулся, а вы всё ещё на той же реплике. Кто поставил семью на паузу?",
+    "📡 Проверка семейной связи. Кто слышит, пришлите кота. Голос тоже подойдёт.",
+    "🫖 Пять часов тишины. Я уже начал понимать, зачем у чайника одна кнопка.",
+    "🛎️ Перекличка! Люди могут ответить позже. Зверям явка обязательна.",
+    "🎬 В предыдущих сериях «Моей семьи и других зверей»… А, нет. Это всё ещё рекламная пауза.",
+    "🎧 Саша, у нас пять часов тишины. Это ремикс или оригинал?",
+    "🕵️ Кто-нибудь видел последнее сообщение? Ушло пять часов назад и больше никто не возвращался.",
+    "🌹 Марина, если все пошли смотреть одну розу, начинать беспокоиться или ставить чайник?",
+    "🐶 Соня, если все на кухне, подай знак. Только не такой, чтобы пришлось мыть пол.",
+    "📜 Семейная летопись за сегодня: «…». Коротко, но есть над чем подумать.",
+    "📺 Я уже проверил, не выключен ли у меня звук. Это вы на самом деле так тихо.",
+    "🐾 Семья, отметьтесь. А то по названию чата я начинаю подозревать, что звери остались за главных.",
+)
+
+
+async def mark_group_activity(handler, event, ctx):
+    """Count all new human messages, including photos, stickers and commands."""
+    if (event.chat.type in ("group", "supergroup")
+            and event.from_user and not event.from_user.is_bot):
+        chat = str(event.chat.id)
+        stamp = event.date.astimezone(MSK).strftime("%Y-%m-%d %H:%M:%S")
+        previous = data["last_msg"].get(chat, "")
+        if stamp > previous:
+            data["last_msg"][chat] = stamp
+            save_data()
+    return await handler(event, ctx)
+
+
+async def post_if_quiet(bot: Bot, now: datetime) -> None:
+    if not QUIET_START <= now.hour < QUIET_END:
+        return
+
+    posted = data.setdefault("quiet_posted_for", {})
+    by_chat = data.setdefault("quiet_recent", {})
+    for chat_id in list(data["morning_chats"]):
+        if chat_id >= 0 or (ALLOWED_CHATS and chat_id not in ALLOWED_CHATS):
+            continue
+        chat = str(chat_id)
+        if not data["banter"].get(chat, True):
+            continue
+        last = data["last_msg"].get(chat)
+        if not last or posted.get(chat) == last:
+            continue
+        try:
+            last_seen = datetime.fromisoformat(last).replace(tzinfo=MSK)
+        except (ValueError, TypeError):
+            continue
+        if now - last_seen < timedelta(hours=QUIET_HOURS):
+            continue
+        # The noon question is already a fresh prompt for that minute.
+        if now.hour == MORNING_HOUR and now.minute < 5:
+            continue
+
+        recent = by_chat.setdefault(chat, [])
+        line = random.choice([line for line in QUIET_LINES if line not in recent] or QUIET_LINES)
+        try:
+            await bot.send_message(chat_id, line)
+        except Exception as exc:
+            log.warning("Не удалось отправить дневную реплику: %s", exc)
+            continue
+        posted[chat] = last
+        recent.append(line)
+        del recent[:-8]
+        save_data()
+
+
 async def scheduler(bot: Bot) -> None:
     while True:
         try:
@@ -1001,21 +1074,7 @@ async def scheduler(bot: Bot) -> None:
             if due:
                 save_data()
 
-            # чат замолчал — подпинываем
-            if now.hour == MORNING_HOUR and data.get("last_poke") != today:
-                for chat_id in list(data["morning_chats"]):
-                    last = data["last_msg"].get(str(chat_id))
-                    if not last:
-                        continue
-                    quiet = (now - datetime.strptime(last, "%Y-%m-%d %H:%M").replace(tzinfo=MSK)).days
-                    if quiet >= SILENCE_DAYS:
-                        data["last_poke"] = today
-                        save_data()
-                        await bot.send_message(
-                            int(chat_id),
-                            f"🔔 Тишина уже {quiet} дня. Непорядок!\n\n"
-                            f"💬 {random.choice(QUESTIONS) if QUESTIONS else 'Как у всех дела?'}"
-                        )
+            await post_if_quiet(bot, now)
 
             if now.hour == MORNING_HOUR:
                 if data.get("last_morning") != today:
@@ -1075,6 +1134,7 @@ async def main() -> None:
               default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     router.message.outer_middleware(access_guard)
+    router.message.outer_middleware(mark_group_activity)
     router.callback_query.outer_middleware(access_guard)
     dp.include_router(router)
     dp.errors.register(on_error)
