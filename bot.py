@@ -46,6 +46,8 @@ QUIET_START = 10          # МСК, включительно
 QUIET_END = 22            # МСК, не включая 22:00
 BANTER_DAILY_MAX = 3       # максимум реакций в день на чат
 BANTER_COOLDOWN_MIN = 40   # не чаще, чем раз в N минут
+FAMILY_DAD_ID = os.getenv("FAMILY_DAD_ID", "").strip()
+FAMILY_DAD_LINE = "А Хатя это согласовала?"
 
 BIRTHDAYS = {
     "11.01": "Алисы",
@@ -66,7 +68,8 @@ ALLOWED_CHATS = {int(x) for x in os.getenv("ALLOWED_CHATS", "").replace(" ", "")
 
 MSK = timezone(timedelta(hours=3))
 BASE_DIR = Path(__file__).resolve().parent
-DATA_FILE = BASE_DIR / "data.json"
+STATE_FILE_OVERRIDE = os.getenv("FAMILY_STATE_FILE", "").strip()
+DATA_FILE = Path(STATE_FILE_OVERRIDE) if STATE_FILE_OVERRIDE else BASE_DIR / "data.json"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("family-bot")
@@ -157,13 +160,24 @@ data: dict = dict(DEFAULT_DATA)
 
 def load_data() -> None:
     global data
-    stored = load_json("data.json", {})
+    if STATE_FILE_OVERRIDE:
+        # Do not silently start empty if the configured migration file is missing or invalid.
+        try:
+            stored = json.loads(DATA_FILE.read_text(encoding="utf-8-sig"))
+            if not isinstance(stored, dict):
+                raise ValueError("state must be a JSON object")
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("Cannot load FAMILY_STATE_FILE; check the state backup and path") from exc
+    else:
+        stored = load_json("data.json", {})
     data = {**DEFAULT_DATA, **stored}
 
 
 def save_data() -> None:
     try:
-        DATA_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        temp_file = DATA_FILE.with_name(DATA_FILE.name + ".tmp")
+        temp_file.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        temp_file.replace(DATA_FILE)
     except Exception as e:
         log.warning("Не удалось сохранить данные: %s", e)
 
@@ -853,11 +867,18 @@ BANTER_SURPRISE = re.compile(
 )
 
 
-def banter_topic(text: str, first_name: str, hour: int, forwarded: bool = False) -> str | None:
+def banter_topic(text: str, first_name: str, hour: int, forwarded: bool = False,
+                 is_family_dad: bool = False) -> str | None:
     low = text.strip().lower().replace("ё", "е")
     if (not low or low.startswith("/") or forwarded or not 8 <= hour < 23
             or BANTER_SENSITIVE.search(low)):
         return None
+    if is_family_dad and re.search(
+            r"\b(?:кошк\w*|кот(?:ик\w*|ят\w*|а|у|ом|е|ы|ов|ам|ами|ах)?|"
+            r"кошеч\w*|котен\w*|кис(?:а|у|ы|е|ой|к\w*)|мяук\w*|замяук\w*|"
+            r"замурлы\w*|мурлы\w*|хатхор|хат[яюие]|"
+            r"аманати|ам[ауе]|амой|амк[аиуе])\b", low):
+        return "dad_hatya"
     if BANTER_SERGEY.search(low) and BANTER_SURPRISE.search(low):
         # Exclude Sergey by display name rather than putting an account ID in Git.
         author = first_name.lower().replace("ё", "е")
@@ -872,7 +893,7 @@ def banter_topic(text: str, first_name: str, hour: int, forwarded: bool = False)
         if re.search(pattern, low):
             return topic
     # Captions use the same matcher; ordinary small replies don't need commentary.
-    return "generic" if len(low) >= 24 else None
+    return ("dad_hatya_rare" if is_family_dad else "generic") if len(low) >= 24 else None
 
 
 @router.message((F.text & ~F.text.startswith("/")) | (F.photo & F.caption))
@@ -890,12 +911,18 @@ async def on_any_message(message: Message):
         return
 
     topic = banter_topic(message.text or message.caption or "", user.first_name or "",
-                         now.hour, forwarded=bool(message.forward_origin))
-    if topic == "generic" and not message.text:
+                         now.hour, forwarded=bool(message.forward_origin),
+                         is_family_dad=(str(user.id) == FAMILY_DAD_ID
+                                        and message.chat.title == "Моя семья и другие звери"))
+    if topic in {"generic", "dad_hatya_rare"} and not message.text:
         topic = None
     if not topic:
         save_data()
         return
+
+    rare_dad = topic == "dad_hatya_rare"
+    if rare_dad:
+        topic = "dad_hatya"
 
     times = data.setdefault("banter_at", {})
     last = times.get(chat)
@@ -911,20 +938,21 @@ async def on_any_message(message: Message):
     if sum(entry["date"] == today for entry in history) >= BANTER_DAILY_MAX:
         save_data()
         return
-    if topic == "hamster" and any(entry["topic"] == topic and entry["date"] == today
+    if topic in {"hamster", "dad_hatya"} and any(entry["topic"] == topic and entry["date"] == today
                                   for entry in history):
         save_data()
         return
 
-    chance = {"generic": 0.02, "hamster": 0.32}.get(topic, 0.19)
+    chance = 0.04 if rare_dad else {"generic": 0.02, "hamster": 0.32, "dad_hatya": 0.40}.get(topic, 0.19)
     if random.random() < chance:
         # Keep a rolling memory across restarts without making small pools go silent.
         recent = {entry["line"] for entry in history if entry["topic"] == topic}
-        choices = [line for line in BANTER_LINES[topic] if line not in recent]
+        pool = (FAMILY_DAD_LINE,) if topic == "dad_hatya" else BANTER_LINES[topic]
+        choices = [line for line in pool if line not in recent]
         if not choices:
             # All have played: reuse the least recently heard line in this pool.
             choices = [next(entry["line"] for entry in history
-                            if entry["topic"] == topic and entry["line"] in BANTER_LINES[topic])]
+                            if entry["topic"] == topic and entry["line"] in pool)]
         line = choices[0] if topic == "hamster" and not recent else random.choice(choices)
         # Reserve the slot before awaiting Telegram so simultaneous messages can't double-send.
         times[chat] = stamp
@@ -1133,6 +1161,8 @@ async def on_error(event: ErrorEvent) -> None:
 
 async def main() -> None:
     load_data()
+    if STATE_FILE_OVERRIDE:
+        log.info("Family state loaded: persistent=yes birthday_group=%s dad_reply=%s", bool(data["morning_chats"]), bool(FAMILY_DAD_ID))
     proxy = get_proxy()
     session = AiohttpSession(proxy=proxy) if proxy else None
     if proxy:
