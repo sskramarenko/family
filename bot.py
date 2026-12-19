@@ -1202,6 +1202,12 @@ async def main() -> None:
     router.message.outer_middleware(access_guard)
     router.message.outer_middleware(mark_group_activity)
     router.callback_query.outer_middleware(access_guard)
+    if os.getenv("FIT_ENABLED") == "yes":
+        try:
+            from fitness import install
+            await install(dp, bot)
+        except Exception as exc:
+            log.error("Fitness disabled: %s", type(exc).__name__)
     dp.include_router(router)
     dp.errors.register(on_error)
 
