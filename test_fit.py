@@ -8,6 +8,13 @@ names=['Луна','Искра']
 s='Луна\n18 декабря\nПодвижность\n620/500 ККАЛ\nРасстояние\n7,4 км'
 r=parse(s,names,day)
 assert r==('Луна','2026-12-18',620,7.4,124)
+assert parse(s.replace('Луна','ЛУНА ЗВЁЗДНАЯ'),{'Луна':'Луна Звёздная'},day)==r
+try:
+    parse(s,{'Луна':'Луна Звёздная'},day)
+except ValueError:
+    pass
+else:
+    raise AssertionError('short name accepted')
 for bad in ['Фокс','18 ноября','17 декабря\n18 декабря']:
     try: parse(s.replace('Луна' if bad=='Фокс' else '18 декабря',bad),names,day)
     except ValueError: continue
