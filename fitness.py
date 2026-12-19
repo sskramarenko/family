@@ -31,8 +31,8 @@ def parse(text,names,now):
         if not y and day>now:
             day=day.replace(year=year-1)
         days.append(day)
-    if len(days)!=1 or not now-dt.timedelta(days=7)<=days[0]<now:
-        raise ValueError('Нужна дата за последние семь завершённых дней')
+    if len(days)!=1 or not now-dt.timedelta(days=now.weekday()+7)<=days[0]<now:
+        raise ValueError('Нужна дата с понедельника прошлой недели по вчера')
     k=km=p=None
     try:
         fact,goal=one(r'\bподвижность\s+(\d{1,4})(?:\s*/\s*(\d{1,4}))?\s*ккал\b')
@@ -123,6 +123,20 @@ async def install(dp,bot):
             await m.answer('Семейный рейтинг' if live else 'Демо · вымышленные данные',reply_markup=launch)
         else:
             await m.answer('Не удалось подтвердить доступ к семейному рейтингу.')
+    @router.message(F.chat.type=='private',F.from_user.id==owner,Command('fitcheck'))
+    async def manual(m):
+        if not live or not await allowed(owner):
+            return
+        try:
+            _,n,d,ratio,distance=m.text.split()
+            if n not in names or not re.fullmatch(r'\d{1,4}/[1-9]\d{0,3}',ratio) or not re.fullmatch(r'\d{1,3}([.,]\d{1,2})?',distance):
+                raise ValueError()
+            row=parse(f'{n}\n{d}\nПодвижность {ratio} ккал\nДистанция {distance} км',[n],today())
+            if None in row:
+                raise ValueError()
+        except ValueError:
+            return await m.answer('Проверьте имя, дату и числа. Формат /fitcheck Имя ДД.ММ.ГГГГ факт/цель км')
+        await offer(m,row)
     @router.message(F.chat.type=='private',F.from_user.id==owner,F.photo)
     async def photo(m):
         if not live or not await allowed(owner):
@@ -135,6 +149,8 @@ async def install(dp,bot):
             row=parse(await asyncio.to_thread(ocr,raw.getvalue()),roster,today())
         except Exception:
             return await m.answer('Не удалось прочитать имя, дату или показатели. Проверьте снимок и OCR. Ничего не записано.')
+        await offer(m,row)
+    async def offer(m,row):
         key=secrets.token_hex(10)
         pending.clear()
         pending[key]=(time.time()+600,row)
