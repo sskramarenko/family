@@ -1,0 +1,44 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Семейный рейтинг</title>
+<style>body{background:#121318;color:white;font:16px system-ui;max-width:620px;margin:24px auto;padding:0 12px;color-scheme:dark}section{background:#212228;padding:16px;border-radius:20px;margin-top:12px}button,input{border:0;background:#33343a;border-radius:14px;padding:10px;font:inherit;margin:2px}button.on{color:black;background:#cbff71}article{display:flex;justify-content:space-between;margin-top:14px}i{display:block;height:4px;background:currentColor;border-radius:5px;margin-top:5px}small{color:#bdc2cb}</style>
+<h2>Семейный рейтинг</h2><p id="statusLine">Откройте из личного чата с ботом</p><nav hidden><button>Вчера</button><button>Эта неделя</button><button>История</button></nav><input type="date" hidden><p id="dates"></p><main></main>
+<script src="https://telegram.org/js/telegram-web-app.js"></script><script>
+const el=s=>document.querySelector(s),date=el('input')
+function render({names,rows,today,live}){
+ const day=new Date(today+'T00:00:00Z'),offset=i=>new Date(+day-i*86400000).toISOString().slice(0,10)
+ if(!live){
+ names=['Луна','Искра','Фокс']
+ rows=Array.from({length:14},(_,j)=>names.map((n,i)=>[n,offset(j+1),[620,540,null][i],[7.4,9.2,6.1][i],[124,135,null][i]])).flat()
+ }
+ el('#statusLine').textContent=(live?'':'Демо · вымышленные данные · ')+'МСК · прочерк означает пропуск'
+ el('nav').hidden=false
+ date.max=date.value=offset(1)
+ function show(t){
+ date.hidden=t!==2
+ document.querySelectorAll('button').forEach((b,i)=>b.className=i===t?'on':'')
+ const end=t===2?date.value:offset(1),start=t===1?offset((day.getUTCDay()+6)%7):end
+ el('#dates').textContent=start>end?'На этой неделе ещё нет завершённых дней':start===end?end:start+' — '+end
+ el('main').replaceChildren()
+ const add=(parent,tag,text)=>{let e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
+ ;['Активные ккал','Расстояние, км','Подвижность, % цели'].forEach((label,i)=>{
+ let list=names.map(n=>{
+ let v=rows.filter(r=>r[0]===n&&r[1]>=start&&r[1]<=end&&r[i+2]!=null).map(r=>r[i+2])
+ return {n,count:v.length,x:v.length?v.reduce((s,x)=>s+x,0)/(i===2?v.length:1):null}
+ }).sort((a,b)=>(b.x??-1)-(a.x??-1))
+ let box=add(el('main'),'section',''),color=['#ff728e','#c6ff6c','#7bddff'][i]
+ add(box,'b',label+(t===1?(i===2?' · среднее':' · сумма'):'')).style.color=color
+ for(let r of list){
+ let line=add(box,'article','')
+ add(line,'span',r.n)
+ add(line,'strong',(r.x?.toLocaleString('ru',{maximumFractionDigits:2})??'—')+(t===1?' · '+r.count+' дн.':''))
+ Object.assign(add(box,'i','').style,{color,width:100*r.x/(list[0].x||1)+'%'})
+ }
+ })
+ }
+ document.querySelectorAll('button').forEach((b,i)=>b.onclick=()=>show(i))
+ date.onchange=()=>show(2)
+ show(0)
+}
+if(location.protocol==='file:')render({today:'2026-12-19',live:false})
+else if(window.Telegram?.WebApp?.initData)fetch('/api',{method:'POST',body:Telegram.WebApp.initData}).then(r=>r.json()).then(render).catch(()=>el('#statusLine').textContent='Нет доступа. Откройте приложение заново через бота.')
+</script></html>
