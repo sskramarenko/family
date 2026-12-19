@@ -24,6 +24,11 @@ assert parse(s.replace('км','мили'),names,day)[3] is None
 with TemporaryDirectory() as tmp:
     path=Path(tmp)/'demo.db'
     db=Store(path)
+    sample=Path(tmp)/'checked.json'
+    sample.write_text(json.dumps([['Луна',str(today()-dt.timedelta(days=1)),620,500,7.4]]))
+    import_checked(db,sample,names)
+    assert db.rows(names,'','z')[0][-1]==124
+    db.q('DELETE FROM scores')
     db.save(r)
     db.save((*r[:3],8,None))
     assert db.claim('date')
