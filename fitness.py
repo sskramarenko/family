@@ -18,7 +18,8 @@ def parse(text,names,now):
         if len(hits)!=1:
             raise ValueError('Неоднозначные данные')
         return hits[0]
-    matches=[n for n in names if re.search(r'(?m)^[ \t]*'+re.escape(n.casefold())+r'[ \t]*$',s)]
+    aliases=names if isinstance(names,dict) else {n:n for n in names}
+    matches=[n for n,label in aliases.items() if re.search(r'(?m)^[ \t]*'+re.escape(label.casefold())+r'[ \t]*$',s)]
     if len(matches)!=1:
         raise ValueError('Нужно точное имя')
     dates=re.findall(r'\b\d{2}\.\d{2}\.\d{4}\b',s)
@@ -85,7 +86,7 @@ def post(rows,names):
         vals=[(r[i],r[0]) for r in rows if r[i] is not None]
         if vals:
             best=max(v for v,n in vals)
-            lines.append(' и '.join(html.escape(n) for v,n in vals if v==best)+' — '+f'{best:g}'.replace('.',',')+unit)
+            lines.append(('🔥 ','👟 ','🎯 ')[i-2]+' и '.join(html.escape(n) for v,n in vals if v==best)+' — '+f'{best:g}'.replace('.',',')+unit)
     if len(lines)==1:
         return None
     if len(rows)<len(names) or any(None in r for r in rows):
@@ -96,7 +97,8 @@ async def install(dp,bot):
     owner=int(os.environ['FIT_OWNER'])
     group=int(os.getenv('FIT_GROUP') or os.environ['ALLOWED_CHATS'])
     url=os.environ['FIT_URL'].rstrip('/')
-    names=json.loads(os.environ.get('FIT_NAMES','[]'))
+    roster=json.loads(os.environ.get('FIT_NAMES','[]'))
+    names=list(roster)
     viewers=set(json.loads(os.environ.get('FIT_VIEWERS','[]')))|{owner}
     live=os.getenv('FIT_CONSENT')=='yes' and bool(names)
     publish=live and os.getenv('FIT_POST')=='yes'
@@ -109,11 +111,18 @@ async def install(dp,bot):
     me=await bot.get_me()
     link=keyboard(InlineKeyboardButton(text='Открыть рейтинг',url='https://t.me/'+me.username+'?start=fitness'))
     async def allowed(uid):
-        return uid in viewers and (live or uid==owner) and (await bot.get_chat_member(group,uid)).status in ('creator','administrator','member')
+        if uid!=owner and (not live or (uid not in viewers and os.getenv('FIT_GROUP_VIEW')!='yes')):
+            return False
+        try:
+            return (await bot.get_chat_member(group,uid)).status in ('creator','administrator','member')
+        except Exception:
+            return False
     @router.message(F.chat.type=='private',F.text.regexp(r'^/(fitness|start fitness)$'))
     async def start(m):
         if await allowed(m.from_user.id):
             await m.answer('Семейный рейтинг' if live else 'Демо · вымышленные данные',reply_markup=launch)
+        else:
+            await m.answer('Не удалось подтвердить доступ к семейному рейтингу.')
     @router.message(F.chat.type=='private',F.from_user.id==owner,F.photo)
     async def photo(m):
         if not live or not await allowed(owner):
@@ -123,7 +132,7 @@ async def install(dp,bot):
             if not pic.file_size or pic.file_size>8000000:
                 raise ValueError()
             raw=await bot.download(pic)
-            row=parse(await asyncio.to_thread(ocr,raw.getvalue()),names,today())
+            row=parse(await asyncio.to_thread(ocr,raw.getvalue()),roster,today())
         except Exception:
             return await m.answer('Не удалось прочитать имя, дату или показатели. Проверьте снимок и OCR. Ничего не записано.')
         key=secrets.token_hex(10)
