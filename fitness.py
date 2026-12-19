@@ -53,6 +53,23 @@ def parse(text,names,now):
         raise ValueError('Не видны подписи и единицы')
     return matches[0],days[0].isoformat(),k,km,p
 
+def photo_parse(text,roster,now,caption):
+    if not caption:
+        return parse(text,roster,now)
+    if not re.fullmatch(r'\d{2}\.\d{2}\.\d{4}',caption):
+        raise ValueError()
+    if re.search(r'\d{2}\.\d{2}\.\d{4}|\b\d{1,2} +[а-я]+я\b',text,re.I):
+        row=parse(text,roster,now)
+        if row[1]!=dt.datetime.strptime(caption,'%d.%m.%Y').date().isoformat():
+            raise ValueError()
+        return row
+    labels=dict(roster) if isinstance(roster,dict) else {n:n for n in roster}
+    for n in labels:
+        if re.search(r'(?im)^\s*'+re.escape(n)+r'\s*$',text):
+            labels[n]=n
+    text=re.sub(r'(?i)дистанция\s+\d[ \d]*?\s+(\d+[.,]\d+\s*км)',r'Дистанция \1',text)
+    return parse(caption+'\n'+text,labels,now)
+
 def ocr(raw):
     im=Image.open(io.BytesIO(raw),formats=['JPEG','PNG'])
     if im.width*im.height>14000000:
@@ -80,6 +97,25 @@ class Store:
     def done(self,key):
         self.q("UPDATE events SET status='sent' WHERE id=?",(key,))
 
+def import_checked(store,path,names):
+    if not path.exists():
+        return
+    data=json.loads(path.read_text(encoding='utf-8-sig'))
+    checked=[]
+    for n,d,k,goal,km in data:
+        if n not in names or not 1<=goal<=9999 or not 0<=k<=9999 or not 0<=km<=999 or not 1<=(today()-dt.date.fromisoformat(d)).days<=14:
+            raise ValueError('Invalid verified record')
+        checked.append((n,d,k,km,round(100*k/goal,2)))
+    store.q('BEGIN IMMEDIATE')
+    try:
+        for r in checked:
+            store.q('INSERT OR IGNORE INTO scores VALUES(?,?,?,?,?)',r)
+        store.q('COMMIT')
+    except Exception:
+        store.q('ROLLBACK')
+        raise
+    path.rename(path.with_suffix('.processed'))
+
 def post(rows,names):
     lines=['Кто молодец за вчера']
     for i,unit in enumerate([' ккал',' км','% цели'],2):
@@ -103,6 +139,12 @@ async def install(dp,bot):
     live=os.getenv('FIT_CONSENT')=='yes' and bool(names)
     publish=live and os.getenv('FIT_POST')=='yes'
     store=Store('/app/data/fitness.sqlite3')
+    if live:
+        try:
+            import_checked(store,Path('/app/data/fitness-checked.json'),names)
+        except Exception:
+            import logging
+            logging.error('Fitness import failed')
     router=Router()
     pending={}
     def keyboard(*buttons):
@@ -146,16 +188,16 @@ async def install(dp,bot):
             if not pic.file_size or pic.file_size>8000000:
                 raise ValueError()
             raw=await bot.download(pic)
-            row=parse(await asyncio.to_thread(ocr,raw.getvalue()),roster,today())
+            row=photo_parse(await asyncio.to_thread(ocr,raw.getvalue()),roster,today(),(m.caption or '').strip())
         except Exception:
-            return await m.answer('Не удалось прочитать имя, дату или показатели. Проверьте снимок и OCR. Ничего не записано.')
-        await offer(m,row)
-    async def offer(m,row):
+            return await m.answer('Не удалось прочитать имя, дату или показатели. Если выделен только день недели, пришлите фото с подписью ДД.ММ.ГГГГ. Для ручной сверки /fitcheck Имя ДД.ММ.ГГГГ факт/цель км. Ничего не записано.')
+        await offer(m,row,'Проверьте дату из подписи и выбранный день на снимке.\n' if m.caption else '')
+    async def offer(m,row,prompt=''):
         key=secrets.token_hex(10)
         pending.clear()
         pending[key]=(time.time()+600,row)
         text=' · '.join(html.escape(str(x)) if x is not None else '—' for x in row)
-        await m.answer('Имя · дата · ккал · км · % цели\n'+text+'\nПрочерки сохраняют ранее введённые значения.',reply_markup=keyboard(
+        await m.answer(prompt+'Имя · дата · ккал · км · % цели\n'+text+'\nПрочерки сохраняют ранее введённые значения.',reply_markup=keyboard(
             InlineKeyboardButton(text='Верно',callback_data='fit:y'+key),InlineKeyboardButton(text='Отмена',callback_data='fit:n'+key)))
     @router.callback_query(F.from_user.id==owner,F.data.startswith('fit:'))
     async def confirm(c):
